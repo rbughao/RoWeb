@@ -11,6 +11,7 @@ const { printStartupTable, logRequest } = require('./lib/logger');
 const { createManagerServer, SUBDOMAIN_RE } = require('./lib/manager');
 const { setSiteHeaders }                = require('./lib/securityHeaders');
 const passwords                         = require('./lib/passwords');
+const { createSso, normalizeAllow, SSO_DEFAULTS } = require('./lib/sso');
 
 const configPath  = path.join(__dirname, 'config.json');
 const examplePath = path.join(__dirname, 'config.example.json');
@@ -35,6 +36,18 @@ if (!Array.isArray(config.sites) || config.sites.length === 0) {
 
 const sitesDir = config.sitesDir || './sites';
 const tunnelAddresses = new Map(); // subdomain → site name
+const ssoSettings = { ...SSO_DEFAULTS, ...(config.sso || {}) };
+if (config.sso) {
+  if (!Number.isInteger(ssoSettings.port) || ssoSettings.port < 1 || ssoSettings.port > 65535) {
+    console.error('config.json: sso.port must be a port number.');
+    process.exit(1);
+  }
+  if (!SUBDOMAIN_RE.test(String(ssoSettings.loginSubdomain))) {
+    console.error('config.json: sso.loginSubdomain may use only letters, numbers and hyphens.');
+    process.exit(1);
+  }
+  tunnelAddresses.set(String(ssoSettings.loginSubdomain), 'the sign-in page');
+}
 
 for (const site of config.sites) {
   if (site.tunnel && site.tunnel.subdomain) {
@@ -52,6 +65,22 @@ for (const site of config.sites) {
   }
   if (!site.name || !site.port || !site.root) {
     console.error(`Invalid site entry (missing name, port, or root): ${JSON.stringify(site)}`);
+    process.exit(1);
+  }
+  if (site.sso) {
+    const allow = normalizeAllow(site.sso.allow);
+    if (typeof allow === 'string') {
+      console.error(`Site "${site.name}": ${allow}`);
+      process.exit(1);
+    }
+    if (site.auth) {
+      console.error(`Site "${site.name}" has both a password ("auth") and single sign-on ("sso") — choose one.`);
+      process.exit(1);
+    }
+    site.sso = { allow };
+  }
+  if (config.sso && site.port === ssoSettings.port) {
+    console.error(`Site "${site.name}" uses port ${site.port}, which is the single sign-on page's port (sso.port).`);
     process.exit(1);
   }
   const rootErr = rootProblem(site.root, {
@@ -148,6 +177,9 @@ function createSiteHandler(site) {
     };
 
     try {
+      // Single sign-on comes first: it covers every URL (even missing ones) and answers /.roweb/sso/*
+      if (site.sso && !(await sso.checkSite(req, res, site))) return;
+
       const target = resolveFilePath(req.url, resolvedSite);
       if (target.status) return sendStatus(res, target.status, target.urlPath);
 
@@ -217,6 +249,17 @@ const siteManager = {
     if (!tunnel) return;
     tunnel.stop();
     this.activeTunnels.delete(port);
+    this.releaseHubTunnel();
+  },
+
+  // The public sign-in page is only needed while a single sign-on site is online
+  releaseHubTunnel() {
+    const hubPort = this.sso.settings().port;
+    const hubTunnel = this.activeTunnels.get(hubPort);
+    if (hubTunnel && !this.config.sites.some(s => s.sso && this.activeTunnels.has(s.port))) {
+      hubTunnel.stop();
+      this.activeTunnels.delete(hubPort);
+    }
   },
 
   async addSite(site) {
@@ -279,9 +322,16 @@ const siteManager = {
   },
 };
 
+const sso = createSso(siteManager);
+siteManager.sso = sso;
+
 // Start all sites (errors are non-fatal)
-Promise.allSettled(config.sites.filter(s => !s.paused).map(site => siteManager.startSite(site))).then(() => {
+Promise.allSettled(config.sites.filter(s => !s.paused).map(site => siteManager.startSite(site))).then(async () => {
   printStartupTable(config.sites);
+  if (config.sites.some(s => s.sso) && !sso.configured()) {
+    console.warn('WARNING: some sites use single sign-on, but it is not set up yet (Site Manager → Single Sign-On). They show a "not set up" page.');
+  }
+  await sso.start();
 
   if (config.manager.port) {
     const host = config.manager.host || '127.0.0.1';
@@ -296,6 +346,7 @@ Promise.allSettled(config.sites.filter(s => !s.paused).map(site => siteManager.s
 
 process.on('SIGINT', () => {
   console.log('\nShutting down...');
+  sso.stop();
   const allServers = [...siteManager.servers.values()];
   if (allServers.length === 0) return process.exit(0);
   let closed = 0;

@@ -17,6 +17,7 @@ A zero-dependency Node.js web server that hosts multiple static sites on separat
    - [Pausing a site](#pausing-a-site)
 7. [Password Protection & Rate Limiting](#password-protection--rate-limiting)
    - [Protecting Specific URLs](#protecting-specific-urls)
+   - [Single Sign-On](#single-sign-on)
 8. [**Put Your Sites on the Internet (Step by Step)**](#put-your-sites-on-the-internet-step-by-step)
    - [Part 1 — One-time setup](#part-1--one-time-setup)
    - [Part 2 — Put a site online](#part-2--put-a-site-online)
@@ -75,8 +76,9 @@ roweb/
 │   ├── manager.js          ← Site Manager API server
 │   ├── mimeTypes.js        ← MIME type map
 │   ├── passwords.js        ← scrypt password hashing
-│   └── securityHeaders.js  ← Security response headers
-├── data/                   ← Persisted lockouts (created at runtime, gitignored)
+│   ├── securityHeaders.js  ← Security response headers
+│   └── sso.js              ← Single sign-on (OpenID Connect)
+├── data/                   ← Persisted lockouts and sign-in key (created at runtime, gitignored)
 ├── tunnel/
 │   ├── server.js           ← Tunnel server (deploy on VPS)
 │   ├── client.js           ← Tunnel client (runs locally)
@@ -180,6 +182,7 @@ To set a password by hand, write it as `"pass"` (like the Admin Dashboard above)
 | `auth.pass` | If auth | Password (hashed automatically on startup; at least 8 characters when set from the UI) |
 | `auth.realm` | No | Label shown in the browser's login dialog |
 | `protectedPaths` | No | List of URL-specific logins — see [Protecting Specific URLs](#protecting-specific-urls) |
+| `sso.allow` | No | Turns on [single sign-on](#single-sign-on) for the site and lists who may enter, e.g. `"sso": { "allow": ["alice@gmail.com", "@yourcompany.com"] }`. Can't be combined with `auth` |
 
 ### Top-level and manager fields
 
@@ -190,6 +193,7 @@ To set a password by hand, write it as `"pass"` (like the Admin Dashboard above)
 | `manager.host` | No | Address the manager listens on. Default `127.0.0.1` (this computer only). Setting `0.0.0.0` exposes it to your network over plain HTTP, which isn't recommended |
 | `manager.auth` | Yes | Login for the Site Manager. If missing, it's created with a random password |
 | `manager.allowedHosts` | No | Extra hostnames allowed to reach the manager, e.g. `["myserver.lan"]`. `localhost` and IP addresses always work. Anything else gets `403` (blocks DNS-rebinding attacks) |
+| `sso` | No | Single sign-on provider: `issuer`, `clientId`, `clientSecret`, `port` (4100), `loginSubdomain` (`login`), `sessionHours` (12). Easiest to set in the Site Manager |
 
 > **Tip:** You can also manage all of this from the Site Manager UI — changes take effect immediately without restarting.
 
@@ -239,6 +243,7 @@ The screen has two parts:
 | **Resume a site** | Click **▶ Resume** on the site's card in the list |
 | **Delete a site** | Click **Delete** — stops the server and removes it from config |
 | **Toggle auth** | Use the toggle switch in the Add/Edit form to enable or disable password protection |
+| **Use single sign-on** | Set it up once under **Single Sign-On**, then switch it on in a site's Edit form. See [Single Sign-On](#single-sign-on) |
 | **Protect a specific URL** | In the Add/Edit form, click **+ Add URL** under *Protected URLs* |
 | **Change a password** | Type a new one in Edit. Leave it blank to keep the current password — passwords are never sent back to the browser |
 | **Create a tunnel** | Click **🔗 Tunnel** on any site card to expose it to the internet |
@@ -336,6 +341,59 @@ How rules are matched:
 - If several rules match, the **most specific (longest) path wins**.
 - A matching rule **replaces** the site-wide login for those URLs (a browser can only send one login per request), so you can give different people access to different areas.
 - Rate limiting applies to URL logins too.
+
+### Single Sign-On
+
+Visitors sign in with a Google, Microsoft 365, Okta, Auth0, Keycloak or other OpenID Connect account instead of a password you hand out. Signing in once covers every site that uses it, and you choose who may enter each site.
+
+#### 1. Create an app with your provider
+
+In the Site Manager, open **Single Sign-On** and copy the two **Redirect URIs** at the bottom. You need to give them to your provider:
+
+- `http://localhost:4100/callback` — for visits from this PC
+- `https://login.yourdomain.com/callback` — for visits through the tunnel (your own domain)
+
+**Google**
+
+1. Open [console.cloud.google.com](https://console.cloud.google.com/) and create a project.
+2. Search for **OAuth consent screen** and fill it in. While the app is in *Testing*, add each visitor as a **test user**.
+3. Go to **Credentials → Create credentials → OAuth client ID**, type **Web application**.
+4. Add both redirect URIs, then copy the **Client ID** and **Client secret**.
+
+**Microsoft 365 / Entra ID**
+
+1. Open [entra.microsoft.com](https://entra.microsoft.com/) → **App registrations → New registration**. Choose **this organizational directory only**.
+2. Under **Authentication**, add the platform **Web** with both redirect URIs.
+3. Under **Certificates & secrets**, create a client secret and copy its **Value**.
+4. Under **Token configuration**, add the optional **ID** token claim **email**.
+5. From **Overview**, copy the **Application (client) ID** and **Directory (tenant) ID**.
+
+**Anything else** — create a *web application* client with both redirect URIs, and copy the issuer URL, client ID and secret. Only use a provider that verifies email addresses.
+
+#### 2. Enter it in RoWeb
+
+In **Single Sign-On**, choose the provider, paste the client ID and secret, and click **Save**. RoWeb contacts the provider to check the address. The dot beside **Single Sign-On** turns green.
+
+#### 3. Switch it on for a site
+
+**Edit** the site, turn on **Single Sign-On**, and list who can sign in, one per line:
+
+| Entry | Lets in |
+|---|---|
+| `alice@gmail.com` | Just that person |
+| `@yourcompany.com` | Everyone at that domain |
+| `*` | **Anyone** with an account at the provider. With Google, that's anyone in the world |
+
+Click **Open ↗** to try it. Providers can't be shown inside the preview, so sign in there first, then press **Reload**.
+
+#### Good to know
+
+- Removing someone from the list locks them out on their next click.
+- To sign out, visit `/.roweb/sso/logout` on any site. It ends the session on every site. A page can link to it, and can read who's signed in from `/.roweb/sso/me`.
+- **Sign everyone out** in the Single Sign-On window ends all sessions at once.
+- Tunnelling a single sign-on site also puts the sign-in page online at `https://login.yourdomain.com`.
+- It works from this PC (`localhost`) and through the tunnel, but not from other computers on your network by IP address.
+- The client secret is kept in `config.json` in readable form, because RoWeb has to send it to the provider. Don't share that file.
 
 ---
 

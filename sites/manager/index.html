@@ -404,7 +404,7 @@
 
     .field { display: flex; flex-direction: column; gap: .35rem; }
     .field label { font-size: .82rem; font-weight: 500; color: var(--muted); }
-    .field input {
+    .field input, .field select, .field textarea {
       padding: .65rem .9rem;
       border: 1px solid transparent;
       border-radius: 12px;
@@ -415,12 +415,13 @@
       transition: background .15s, border-color .15s, box-shadow .15s;
       outline: none;
     }
-    .field input:focus {
+    .field input:focus, .field select:focus, .field textarea:focus {
       background: #fff;
       border-color: rgba(74,116,224,.45);
       box-shadow: 0 0 0 4px rgba(74,116,224,.12);
     }
-    .field input::placeholder { color: var(--faint); }
+    .field input::placeholder, .field textarea::placeholder { color: var(--faint); }
+    .field textarea { resize: vertical; min-height: 4.5rem; line-height: 1.45; }
 
     /* Toggle switch */
     .toggle-row {
@@ -467,7 +468,7 @@
       display: flex; flex-direction: column; gap: .85rem;
       padding: 1rem; background: var(--bg); border-radius: 16px;
     }
-    .panel .field input, .panel .toggle-row { background: #fff; }
+    .panel .field input, .panel .field select, .panel .toggle-row { background: #fff; }
     .panel .field input:focus { background: #fff; }
 
     .auth-fields {
@@ -561,6 +562,11 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>
       Tunnel Config
       <span id="tunnel-cfg-status" style="width:8px;height:8px;border-radius:50%;display:inline-block;background:#cbd5e1;margin-left:4px;vertical-align:middle;"></span>
+    </button>
+    <button class="nav-item" onclick="openSsoConfig()" title="Let visitors sign in with Google, Microsoft or another provider">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.2"/><path d="M14 10h4M14 14h3"/></svg>
+      Single Sign-On
+      <span id="sso-cfg-status" style="width:8px;height:8px;border-radius:50%;display:inline-block;background:#cbd5e1;margin-left:4px;vertical-align:middle;"></span>
     </button>
   </nav>
 
@@ -676,6 +682,28 @@
         </div>
       </div>
 
+      <!-- Single sign-on toggle -->
+      <div class="toggle-row">
+        <label for="f-sso-toggle">
+          Single Sign-On
+          <small>Visitors sign in with their Google, Microsoft or company account</small>
+        </label>
+        <div class="toggle">
+          <input type="checkbox" id="f-sso-toggle" onchange="toggleSsoFields(this)">
+          <label for="f-sso-toggle" class="toggle-track"></label>
+        </div>
+      </div>
+
+      <div class="auth-fields hidden" id="sso-fields">
+        <div class="field">
+          <label for="f-sso-allow">Who can sign in <span style="font-weight:400;text-transform:none">(one per line)</span></label>
+          <textarea id="f-sso-allow" rows="3" spellcheck="false" autocomplete="off"
+            placeholder="alice@gmail.com&#10;@yourcompany.com"></textarea>
+          <span class="path-hint">An email address, <code>@domain.com</code> for everyone at that domain, or <code>*</code> for anyone with an account at your provider.</span>
+        </div>
+        <div id="sso-not-ready" class="path-hint hidden" style="color:var(--red)">Single sign-on isn't set up yet — open <b>Single Sign-On</b> in the sidebar first.</div>
+      </div>
+
       <!-- Per-URL logins -->
       <div class="section-head">
         <div>
@@ -776,6 +804,76 @@
   </div>
 </div>
 
+<!-- Single Sign-On modal -->
+<div class="modal" id="sso-modal" role="dialog" aria-modal="true" aria-labelledby="sso-title" style="width:min(600px,calc(100vw - 2rem))">
+  <div class="modal-header">
+    <h2 id="sso-title">Single Sign-On</h2>
+    <button class="modal-close" onclick="closeSsoModal()" aria-label="Close">×</button>
+  </div>
+  <div class="modal-body">
+    <div id="sso-cfg-error" class="error-banner hidden"></div>
+    <p style="margin:0;color:var(--muted);font-size:.9rem">
+      Visitors sign in once with an account from your provider, and that covers every site that uses single sign-on.
+      Choose who may enter each site in its <b>Edit</b> form.
+    </p>
+
+    <div class="panel">
+      <div class="field">
+        <label for="sso-provider">Provider</label>
+        <select id="sso-provider" onchange="applySsoPreset()">
+          <option value="google">Google</option>
+          <option value="microsoft">Microsoft Entra ID (Microsoft 365)</option>
+          <option value="other">Other (Okta, Auth0, Keycloak, …)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="sso-issuer">Issuer URL</label>
+        <input id="sso-issuer" type="text" placeholder="https://accounts.google.com" spellcheck="false" autocomplete="off">
+        <span class="path-hint" id="sso-issuer-hint"></span>
+      </div>
+      <div class="field">
+        <label for="sso-client-id">Client ID</label>
+        <input id="sso-client-id" type="text" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="sso-client-secret">Client secret</label>
+        <input id="sso-client-secret" type="password" autocomplete="new-password">
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="form-row">
+        <div class="field">
+          <label for="sso-port">Sign-in page port</label>
+          <input id="sso-port" type="number" min="1" max="65535" placeholder="4100" oninput="updateRedirectUris()">
+        </div>
+        <div class="field">
+          <label for="sso-hours">Stay signed in (hours)</label>
+          <input id="sso-hours" type="number" min="1" max="720" placeholder="12">
+        </div>
+      </div>
+      <div class="field">
+        <label for="sso-sub">Public sign-in address <span style="font-weight:400;text-transform:none">(used when sites are tunnelled)</span></label>
+        <input id="sso-sub" type="text" placeholder="login" spellcheck="false" autocomplete="off" oninput="updateRedirectUris()">
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Redirect URIs to register with your provider</label>
+      <div id="sso-redirects" class="panel" style="font-family:ui-monospace,Consolas,monospace;font-size:.85rem;word-break:break-all;user-select:all"></div>
+    </div>
+
+    <div class="toggle-row" style="align-items:center">
+      <label>Sign everyone out<small>Ends every visitor's session on every site right away</small></label>
+      <button type="button" class="btn btn-danger btn-sm" onclick="signOutEveryone()">Sign everyone out</button>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-ghost" onclick="closeSsoModal()">Cancel</button>
+    <button type="button" class="btn btn-primary" id="sso-save" onclick="saveSsoConfig()">Save</button>
+  </div>
+</div>
+
 <!-- Toast container -->
 <div id="toasts"></div>
 
@@ -800,6 +898,7 @@
     api('/api/tunnel/config')
       .then(d => { if (d.ok) updateTunnelCfgStatus(d.config); })
       .catch(() => {});
+    loadSsoStatus();
   }
 
   async function refresh() {
@@ -884,7 +983,12 @@
     open.href = url || '#';
     open.classList.toggle('hidden', !site || !site.running);
     document.getElementById('pv-reload').classList.toggle('hidden', !site || !site.running);
-    document.getElementById('pv-lock').classList.toggle('hidden', !(site && (site.auth || (site.protectedPaths || []).some(r => normalizePath(r.path) === '/'))));
+    const lock = document.getElementById('pv-lock');
+    lock.classList.toggle('hidden', !(site && (site.sso || site.auth || (site.protectedPaths || []).some(r => normalizePath(r.path) === '/'))));
+    lock.textContent = site && site.sso ? '🪪 sign-in' : '🔒 login';
+    lock.title = site && site.sso
+      ? 'Single sign-on providers can\'t be shown inside the preview. Use Open ↗ to sign in, then Reload.'
+      : 'Your browser asks for this site\'s login inside the preview. If no prompt appears, use Open ↗, log in there, then Reload.';
 
     const tunnel = document.getElementById('pv-tunnel');
     tunnel.classList.toggle('hidden', !(site && site.tunnelUrl));
@@ -919,9 +1023,11 @@
     const running   = site.running;
     const url       = siteUrl(site.port);
     const selected  = site.port === selectedPort;
-    const authLabel = site.auth
-      ? `<span class="badge badge-amber">🔒 auth</span>`
-      : `<span class="badge badge-green">🌐 open</span>`;
+    const authLabel = site.sso
+      ? `<span class="badge badge-amber" title="Single sign-on: ${escHtml(site.sso.allow.join(', '))}">🪪 SSO</span>`
+      : site.auth
+        ? `<span class="badge badge-amber">🔒 auth</span>`
+        : `<span class="badge badge-green">🌐 open</span>`;
     const rules     = site.protectedPaths || [];
     const pathBadge = rules.length
       ? `<span class="badge badge-amber" title="${escHtml(rules.map(r => r.path).join(', '))}">🔑 ${rules.length} protected URL${rules.length > 1 ? 's' : ''}</span>`
@@ -990,6 +1096,7 @@
     document.getElementById('f-pass').placeholder = 'secret';
     document.getElementById('path-rules').innerHTML = '';
     hideAuthFields();
+    setSsoFields(false, []);
     hideError();
     showModal();
     document.getElementById('f-name').focus();
@@ -1026,6 +1133,8 @@
       hideAuthFields();
     }
 
+    setSsoFields(!!site.sso, site.sso ? site.sso.allow : []);
+
     document.getElementById('path-rules').innerHTML = '';
     (site.protectedPaths || []).forEach(rule => addPathRow(rule, true));
 
@@ -1043,11 +1152,27 @@
     document.getElementById('overlay').classList.remove('open');
     document.getElementById('modal').classList.remove('open');
     document.getElementById('tunnel-modal').classList.remove('open');
+    document.getElementById('sso-modal').classList.remove('open');
     document.body.style.overflow = '';
   }
 
+  // A site uses either a password or single sign-on, so switching one on switches the other off
   function toggleAuthFields(checkbox) {
-    if (checkbox.checked) showAuthFields(); else hideAuthFields();
+    if (checkbox.checked) { showAuthFields(); setSsoFields(false); } else hideAuthFields();
+  }
+  function toggleSsoFields(checkbox) {
+    setSsoFields(checkbox.checked);
+    if (checkbox.checked) {
+      document.getElementById('f-auth-toggle').checked = false;
+      hideAuthFields();
+      document.getElementById('f-sso-allow').focus();
+    }
+  }
+  function setSsoFields(on, allow) {
+    document.getElementById('f-sso-toggle').checked = on;
+    document.getElementById('sso-fields').classList.toggle('hidden', !on);
+    document.getElementById('sso-not-ready').classList.toggle('hidden', ssoConfigured);
+    if (allow) document.getElementById('f-sso-allow').value = allow.join('\n');
   }
   function showAuthFields() { document.getElementById('auth-fields').classList.remove('hidden'); }
   function hideAuthFields() { document.getElementById('auth-fields').classList.add('hidden'); }
@@ -1166,6 +1291,11 @@
       const realm = document.getElementById('f-realm').value.trim();
       if (realm) site.auth.realm = realm;
     }
+
+    // null (not omitted) so switching it off removes it
+    site.sso = document.getElementById('f-sso-toggle').checked
+      ? { allow: document.getElementById('f-sso-allow').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean) }
+      : null;
 
     const rules = readPathRows();
     if (rules.length) site.protectedPaths = rules;
@@ -1390,6 +1520,123 @@
   function hideTunnelCfgError() {
     document.getElementById('tunnel-cfg-error').classList.add('hidden');
   }
+
+  // ── Single Sign-On modal ──────────────────────────────────────────────────
+
+  let ssoConfigured = false;
+  let ssoTunnelDomain = '';
+
+  const SSO_PRESETS = {
+    google:    { issuer: 'https://accounts.google.com',
+                 hint: 'Create an OAuth client (type: Web application) at console.cloud.google.com → APIs & Services → Credentials.' },
+    microsoft: { issuer: 'https://login.microsoftonline.com/YOUR-TENANT-ID/v2.0',
+                 hint: 'Replace YOUR-TENANT-ID with the Directory (tenant) ID from Entra ID → App registrations → your app → Overview.' },
+    other:     { issuer: '',
+                 hint: 'The address your provider lists as its "issuer" (it serves /.well-known/openid-configuration).' },
+  };
+
+  function presetFor(issuer) {
+    if (issuer === SSO_PRESETS.google.issuer) return 'google';
+    if (/^https:\/\/login\.microsoftonline\.com\//.test(issuer)) return 'microsoft';
+    return issuer ? 'other' : 'google';
+  }
+
+  function applySsoPreset() {
+    const choice = document.getElementById('sso-provider').value;
+    const issuer = document.getElementById('sso-issuer');
+    if (!issuer.value || presetFor(issuer.value) !== choice) issuer.value = SSO_PRESETS[choice].issuer;
+    document.getElementById('sso-issuer-hint').textContent = SSO_PRESETS[choice].hint;
+  }
+
+  async function loadSsoStatus() {
+    try {
+      const d = await api('/api/sso/config');
+      if (d.ok) updateSsoStatus(d);
+      return d;
+    } catch { return null; }
+  }
+
+  function updateSsoStatus(d) {
+    ssoConfigured = !!d.configured;
+    ssoTunnelDomain = d.tunnelDomain || '';
+    const dot = document.getElementById('sso-cfg-status');
+    dot.style.background = d.configured && d.running ? 'var(--green)' : d.configured ? 'var(--red)' : '#cbd5e1';
+    dot.title = d.configured ? (d.running ? 'Running' : 'Set up, but the sign-in page is not running') : 'Not set up';
+  }
+
+  function updateRedirectUris() {
+    const port = document.getElementById('sso-port').value || '4100';
+    const sub  = (document.getElementById('sso-sub').value || 'login').trim().toLowerCase();
+    const lines = [`http://localhost:${port}/callback`];
+    lines.push(ssoTunnelDomain ? `https://${sub}.${ssoTunnelDomain}/callback` : `https://${sub}.yourdomain.com/callback  (after Tunnel Config is set up)`);
+    document.getElementById('sso-redirects').innerHTML = lines.map(escHtml).join('<br>');
+  }
+
+  async function openSsoConfig() {
+    hideSsoError();
+    const d = await loadSsoStatus();
+    const c = (d && d.config) || {};
+    document.getElementById('sso-issuer').value    = c.issuer || '';
+    document.getElementById('sso-provider').value  = presetFor(c.issuer || '');
+    document.getElementById('sso-client-id').value = c.clientId || '';
+    const secret = document.getElementById('sso-client-secret');
+    secret.value = '';
+    secret.placeholder = c.hasSecret ? 'Leave blank to keep current' : '';
+    document.getElementById('sso-port').value  = c.port || 4100;
+    document.getElementById('sso-hours').value = c.sessionHours || 12;
+    document.getElementById('sso-sub').value   = c.loginSubdomain || 'login';
+    applySsoPreset();
+    updateRedirectUris();
+    document.getElementById('overlay').classList.add('open');
+    document.getElementById('sso-modal').classList.add('open');
+    document.body.style.overflow = 'hidden';
+    document.getElementById('sso-issuer').focus();
+  }
+
+  function closeSsoModal() {
+    document.getElementById('overlay').classList.remove('open');
+    document.getElementById('sso-modal').classList.remove('open');
+    document.body.style.overflow = '';
+  }
+
+  async function saveSsoConfig() {
+    hideSsoError();
+    const btn = document.getElementById('sso-save');
+    btn.disabled = true;
+    btn.textContent = 'Checking provider…';
+    try {
+      const d = await api('/api/sso/config', { method: 'PUT', body: {
+        issuer:         document.getElementById('sso-issuer').value.trim(),
+        clientId:       document.getElementById('sso-client-id').value.trim(),
+        clientSecret:   document.getElementById('sso-client-secret').value,
+        port:           parseInt(document.getElementById('sso-port').value || '4100', 10),
+        sessionHours:   parseInt(document.getElementById('sso-hours').value || '12', 10),
+        loginSubdomain: document.getElementById('sso-sub').value.trim(),
+      }});
+      if (!d.ok) return showSsoError(d.error);
+      updateSsoStatus(d);
+      closeSsoModal();
+      toast('Single sign-on saved — the sign-in page is running.');
+    } catch (err) {
+      showSsoError('Network error: ' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Save';
+    }
+  }
+
+  async function signOutEveryone() {
+    if (!confirm('Sign everyone out of every single sign-on site?\n\nVisitors (including you) will have to sign in again.')) return;
+    const d = await api('/api/sso/signout-all', { method: 'POST' });
+    toast(d.ok ? 'Everyone has been signed out.' : d.error, d.ok ? 'success' : 'error');
+  }
+
+  function showSsoError(msg) {
+    const el = document.getElementById('sso-cfg-error');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+  function hideSsoError() { document.getElementById('sso-cfg-error').classList.add('hidden'); }
 
   // ── Error banner ──────────────────────────────────────────────────────────
 
